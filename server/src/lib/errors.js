@@ -14,6 +14,7 @@ const invalidId = (message = 'Invalid id') => new AppError(400, 'INVALID_ID', me
 const unauthorized = (message) => new AppError(401, 'UNAUTHORIZED', message);
 const notFound = (message = 'Not found') => new AppError(404, 'NOT_FOUND', message);
 const invalidTransition = (message, details) => new AppError(409, 'INVALID_TRANSITION', message, details);
+const conflict = (message, details) => new AppError(409, 'CONFLICT', message, details);
 
 // Zod 4: every problem is in err.issues; we flatten each to { path, message }.
 function zodDetails(zodError) {
@@ -23,4 +24,4 @@ function zodDetails(zodError) {
   }));
 }
 
-module.exports = { AppError, badRequest, invalidId, unauthorized, notFound, invalidTransition, zodDetails };
+module.exports = { AppError, badRequest, invalidId, unauthorized, notFound, invalidTransition, conflict, zodDetails };

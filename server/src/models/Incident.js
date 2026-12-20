@@ -28,6 +28,8 @@ const incidentSchema = new Schema(
     resolvedAt: { type: Date, default: null },
     resolutionSummary: { type: String, trim: true, maxlength: 2000, default: null },
     timeline: { type: [timelineEntrySchema], default: [] },
+    // Bumped on every save. Clients send the version they loaded so a stale page gets 409 CONFLICT.
+    version: { type: Number, default: 0, min: 0 },
   },
   { timestamps: true } // adds createdAt / updatedAt
 );

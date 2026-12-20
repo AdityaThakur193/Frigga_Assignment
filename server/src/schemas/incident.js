@@ -25,6 +25,7 @@ const transition = z
     to: z.enum(STATUSES),
     note: z.string().trim().max(2000).optional(),
     resolutionSummary: z.string().trim().max(2000).optional(),
+    version: z.number().int().min(0).optional(), // the version the client loaded; stale → 409 CONFLICT
   })
   .strict();
 

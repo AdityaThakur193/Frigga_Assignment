@@ -4,7 +4,7 @@ const User = require('../models/User');
 const Service = require('../models/Service');
 const { OPEN_STATUSES, allowedTransitions, planTransition } = require('../domain/lifecycle');
 const { validate, validateIdParam } = require('../middleware/validate');
-const { badRequest, notFound, invalidTransition } = require('../lib/errors');
+const { badRequest, notFound, conflict } = require('../lib/errors');
 const schemas = require('../schemas/incident');
 
 const router = Router();
@@ -28,6 +28,11 @@ async function loadIncident(id) {
   if (!incident) throw notFound('Incident not found');
   return incident;
 }
+
+// 409 CONFLICT: the client's copy is out of date. currentVersion is omitted when the change
+// landed between our own load and save, because we don't know the new number.
+const staleConflict = (yourVersion, currentVersion) =>
+  conflict('Incident was changed since you loaded it; reload and try again', { yourVersion, currentVersion });
 
 // Referenced ids must point at real documents; otherwise it's a 400, not a 500.
 async function assertExists(Model, id, path) {
@@ -99,7 +104,7 @@ router.patch('/:id', validateIdParam, validate({ body: schemas.updateIncident })
 
   const updated = await Incident.findByIdAndUpdate(
     incident._id,
-    { $set: set, $push: { timeline: { $each: timeline } } },
+    { $set: set, $push: { timeline: { $each: timeline } }, $inc: { version: 1 } },
     { returnDocument: 'after', runValidators: true }
   ).populate(POPULATE);
   if (!updated) throw notFound('Incident not found');
@@ -108,28 +113,33 @@ router.patch('/:id', validateIdParam, validate({ body: schemas.updateIncident })
 
 // POST /api/incidents/:id/transitions  { to, note?, resolutionSummary? }
 router.post('/:id/transitions', validateIdParam, validate({ body: schemas.transition }), async (req, res) => {
+  const { version, ...input } = req.validated.body;
   const incident = await loadIncident(req.params.id);
+
+  // Stale page check comes BEFORE the lifecycle rules: if the client acted on an old copy,
+  // the honest answer is "it changed, reload", not "that move is invalid".
+  if (version !== undefined && version !== incident.version) {
+    throw staleConflict(version, incident.version);
+  }
+
   const plan = planTransition(
     { status: incident.status, assignee: incident.assignee?._id ?? null },
-    { ...req.validated.body, actorId: req.actor._id },
+    { ...input, actorId: req.actor._id },
     new Date()
   );
 
-  const update = { $set: plan.set, $push: { timeline: { $each: plan.timeline } } };
+  const update = { $set: plan.set, $push: { timeline: { $each: plan.timeline } }, $inc: { version: 1 } };
   if (Object.keys(plan.unset).length > 0) update.$unset = plan.unset;
 
-  // Only save if the status is still what we planned from. If someone else changed it
-  // in between, this matches nothing, we return 409 and the database is untouched.
-  const updated = await Incident.findOneAndUpdate({ _id: incident._id, status: plan.from }, update, {
-    returnDocument: 'after',
-    runValidators: true,
-  }).populate(POPULATE);
+  // Only save if nothing changed since we loaded it. If someone else saved in between,
+  // this matches nothing, we return 409 and the database is untouched.
+  const updated = await Incident.findOneAndUpdate(
+    { _id: incident._id, status: plan.from, version: incident.version },
+    update,
+    { returnDocument: 'after', runValidators: true }
+  ).populate(POPULATE);
 
-  if (!updated) {
-    throw invalidTransition('Incident status changed since it was loaded; reload and try again', {
-      expectedStatus: plan.from,
-    });
-  }
+  if (!updated) throw staleConflict(incident.version, undefined);
   res.json(toJson(updated));
 });
 
@@ -138,7 +148,7 @@ router.post('/:id/notes', validateIdParam, validate({ body: schemas.addNote }), 
   const entry = { type: 'note', message: req.validated.body.message, actor: req.actor._id, at: new Date() };
   const updated = await Incident.findByIdAndUpdate(
     req.params.id,
-    { $push: { timeline: entry } },
+    { $push: { timeline: entry }, $inc: { version: 1 } },
     { returnDocument: 'after' }
   ).populate(POPULATE);
   if (!updated) throw notFound('Incident not found');

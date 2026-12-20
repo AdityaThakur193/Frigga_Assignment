@@ -71,7 +71,7 @@ export default function IncidentDetail({ id }) {
           <h2>Actions</h2>
           <ErrorBanner error={error} />
           {!actor && <p className="warning">Choose who you are acting as (top right) to make changes.</p>}
-          <TransitionPanel key={incident.status} incident={incident} disabled={!canEdit} onSubmit={(body) => run(() => api.transition(incident._id, body))} />
+          <TransitionPanel key={incident.status} incident={incident} disabled={!canEdit} onSubmit={(body) => run(() => api.transition(incident._id, { ...body, version: incident.version }))} />
         </section>
 
         <section className="card">

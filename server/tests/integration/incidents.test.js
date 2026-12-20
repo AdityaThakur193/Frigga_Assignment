@@ -130,6 +130,41 @@ describe('lifecycle', () => {
     expect(saved.timeline.filter((e) => e.type === 'status_changed')).toHaveLength(1);
   });
 
+  test('a stale acknowledge gets 409 CONFLICT from the version check, not INVALID_TRANSITION', async () => {
+    const { _id } = await createIncident();
+
+    // Both people open the incident page and see the same copy.
+    const [ashaView, benView] = await Promise.all([
+      request(app).get(`/api/incidents/${_id}`),
+      request(app).get(`/api/incidents/${_id}`),
+    ]);
+    expect(ashaView.body).toMatchObject({ status: 'triggered', version: 0 });
+    expect(benView.body).toMatchObject({ status: 'triggered', version: 0 });
+
+    // Asha acknowledges first.
+    const first = await transition(_id, asha, { to: 'acknowledged', version: ashaView.body.version });
+    expect(first.status).toBe(200);
+    expect(first.body.version).toBe(1);
+
+    // Ben acts on his old copy. The incident is now 'acknowledged', so if the lifecycle rules
+    // ran first this would be INVALID_TRANSITION; CONFLICT proves the version check ran first.
+    const stale = await transition(_id, ben, { to: 'acknowledged', version: benView.body.version });
+    expect(stale.status).toBe(409);
+    expect(stale.body.error.code).toBe('CONFLICT');
+    expect(stale.body.error.details).toEqual({ yourVersion: 0, currentVersion: 1 });
+
+    const saved = await Incident.findById(_id).lean();
+    expect(saved.timeline.filter((e) => e.type === 'status_changed' && e.to === 'acknowledged')).toHaveLength(1);
+    expect(String(saved.assignee)).toBe(String(asha._id));
+    expect(saved.version).toBe(1);
+
+    // Control: with a fresh version Ben gets past the version check and hits the lifecycle rule.
+    const fresh = await transition(_id, ben, { to: 'acknowledged', version: 1 });
+    expect(fresh.status).toBe(409);
+    expect(fresh.body.error.code).toBe('INVALID_TRANSITION');
+    expect((await Incident.findById(_id).lean()).version).toBe(1);
+  });
+
   test('resolve needs a summary; full path through to resolved', async () => {
     const { _id } = await createIncident();
     await transition(_id, asha, { to: 'acknowledged' });
@@ -182,12 +217,14 @@ describe('editing, notes and metrics', () => {
     expect(assigned.status).toBe(200);
     expect(assigned.body.assignee.name).toBe('Asha');
     expect(assigned.body.severity).toBe('SEV2');
+    expect(assigned.body.version).toBe(1);
     expect(assigned.body.timeline.slice(1).map((e) => e.type).sort()).toEqual(['assigned', 'updated']);
 
     const noted = await request(app).post(`/api/incidents/${_id}/notes`).set(as(asha)).send({ message: '  Looking at logs  ' });
     expect(noted.status).toBe(201);
     expect(noted.body.timeline.at(-1)).toMatchObject({ type: 'note', message: 'Looking at logs' });
     expect(noted.body.timeline.at(-1).actor.name).toBe('Asha');
+    expect(noted.body.version).toBe(2);
   });
 
   test('metrics compute MTTA/MTTR over the last 30 days and count all open incidents', async () => {

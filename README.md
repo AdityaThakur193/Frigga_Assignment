@@ -53,11 +53,11 @@ flowchart LR
   R -. thrown errors .-> E
 ```
 
-The key design choice is that **the rules live in pure functions**. `server/src/domain/lifecycle.js` takes the current incident and a requested change. It returns what to set, unset and append to the timeline, or throws. It never touches the database or the clock, so it is unit-tested directly. The route then saves that plan in **one atomic update** that only matches if the status is still the one we planned from:
+The key design choice is that **the rules live in pure functions**. `server/src/domain/lifecycle.js` takes the current incident and a requested change. It returns what to set, unset and append to the timeline, or throws. It never touches the database or the clock, so it is unit-tested directly. Every save bumps the incident's `version`. A transition that sends an out-of-date `version` is rejected with 409 `CONFLICT` *before* the lifecycle rules run, so a stale page hears "it changed, reload" rather than "invalid move". The route then saves the plan in **one atomic update** that only matches if nothing changed since it was loaded:
 
 ```js
-Incident.findOneAndUpdate({ _id, status: plan.from }, { $set, $unset, $push: { timeline } })
-// null → someone changed it first → 409 INVALID_TRANSITION, database untouched
+Incident.findOneAndUpdate({ _id, status: plan.from, version }, { $set, $unset, $push: { timeline }, $inc: { version: 1 } })
+// null → someone changed it first → 409 CONFLICT, database untouched
 ```
 
 ### Lifecycle
@@ -135,7 +135,7 @@ All write requests need an `X-User-Id` header naming a seeded user (see Limitati
 | POST | `/api/incidents` | `{ title, description?, severity, serviceId }` | 201, status `triggered` |
 | GET | `/api/incidents/:id` | | includes `timeline` and `allowedTransitions` |
 | PATCH | `/api/incidents/:id` | `{ severity?, assigneeId? }` | strict: unknown keys (e.g. `status`) are rejected |
-| POST | `/api/incidents/:id/transitions` | `{ to, note?, resolutionSummary? }` | the only way to change status |
+| POST | `/api/incidents/:id/transitions` | `{ to, note?, resolutionSummary?, version? }` | the only way to change status; `version` is the one you loaded (stale → 409 `CONFLICT`) |
 | POST | `/api/incidents/:id/notes` | `{ message }` | 201 |
 | GET | `/api/metrics` | | `{ windowDays, created, acknowledged, resolved, mttaMs, mttrMs, open: { total, bySeverity } }` |
 
@@ -148,7 +148,8 @@ Errors always look like `{ "error": { "code", "message", "details?" } }`:
 | 400 | `INVALID_ID` | malformed `:id` |
 | 401 | `UNAUTHORIZED` | write without a valid `X-User-Id` |
 | 404 | `NOT_FOUND` | incident or route does not exist |
-| 409 | `INVALID_TRANSITION` | move not allowed from the current status, or the status changed under you |
+| 409 | `INVALID_TRANSITION` | move not allowed from the current status |
+| 409 | `CONFLICT` | the incident changed since you loaded it (stale `version`, or a save landed between load and write); reload and retry |
 | 500 | `INTERNAL_ERROR` | anything unexpected (logged on the server) |
 
 ## Setup
