@@ -1,0 +1,17 @@
+{
+  "name": "incident-desk",
+  "private": true,
+  "description": "Incident Desk: a small MERN incident tracker with a strict lifecycle, audit timeline and MTTA/MTTR metrics.",
+  "scripts": {
+    "setup": "npm install && npm --prefix server install && npm --prefix client install",
+    "dev": "concurrently -n server,client -c blue,green \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
+    "seed": "npm --prefix server run seed",
+    "test": "npm --prefix server test"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "devDependencies": {
+    "concurrently": "10.1.0"
+  }
+}
